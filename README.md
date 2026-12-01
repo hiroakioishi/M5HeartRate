@@ -88,7 +88,8 @@ pio device monitor -b 115200
 
 ### exe で使う（Windows）
 
-`app/build.ps1` でビルドした `M5HeartRate.exe` をダブルクリックで起動します（1 ファイル形式のため、起動に数秒かかります）。
+[Releases](https://github.com/hiroakioishi/M5HeartRate/releases) から `M5HeartRate.exe` をダウンロードし、ダブルクリックで起動します（1 ファイル形式のため、起動に数秒かかります）。
+署名していないため、初回起動時に Windows SmartScreen の警告が出ることがあります（「詳細情報」→「実行」で起動できます）。
 設定ファイル `settings.json` とログは exe と同じフォルダに作られるので、書き込みできるフォルダに置いてください。
 
 ### ソースから動かす
@@ -230,6 +231,10 @@ cd app
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python -m pytest -q
 ```
+
+## 開発について
+
+このプロジェクト（ファームウェア・PC アプリ・ドキュメント・アイコン）は、[Claude Code](https://claude.com/claude-code)（Anthropic の AI コーディングツール）を使って作成しました。
 
 ## 注意
 
