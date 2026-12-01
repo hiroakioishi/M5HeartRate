@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pyqtgraph as pg
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from m5heartrate.ui.main_window import MainWindow
@@ -20,6 +21,21 @@ FROZEN = getattr(sys, "frozen", False)  # PyInstaller でビルドした exe と
 # exe の場合は exe と同じフォルダ、スクリプトの場合は app/ に設定・ログを置く
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 DEFAULT_SETTINGS = APP_DIR / "settings.json"
+# 同梱リソース（アイコン等）。exe では PyInstaller の展開先（sys._MEIPASS）にある
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+ICON_PATH = RESOURCE_DIR / "assets" / "icon.png"
+
+
+def _set_windows_app_id() -> None:
+    """python.exe から起動した場合もタスクバーにアプリのアイコンを出すため、AppUserModelID を設定する。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("M5HeartRate.App")
+    except (AttributeError, OSError):
+        pass
 
 
 def main() -> int:
@@ -40,8 +56,13 @@ def main() -> int:
     logging.basicConfig(**log_kwargs)
     pg.setConfigOptions(antialias=False)
 
+    _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("M5HeartRate")
+    if ICON_PATH.exists():
+        app.setWindowIcon(QIcon(str(ICON_PATH)))
+    else:
+        logging.warning("アイコンが見つかりません: %s", ICON_PATH)
     window = MainWindow(args.settings)
     window.show()
     if args.simulate:

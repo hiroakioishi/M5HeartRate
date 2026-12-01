@@ -15,6 +15,10 @@ PLOT_DEFS = (
 )
 GRAPH_KEYS = tuple(k for k, _, _ in PLOT_DEFS)
 COLORS = {k: c for k, _, c in PLOT_DEFS}
+POINT_COLOR = "#ffd600"  # 点（頂点）の色: 黄色
+# 数値ラベルは常に表示するが、記録全体を表示した時など点が極端に多い場合は
+# 描画が重くなるため省略する（ライブ表示 5 分 = 300 点までは必ず表示される）
+MAX_POINT_LABELS = 300
 
 
 class _PointLabels:
@@ -39,7 +43,7 @@ class _PointLabels:
         mask = (self.x >= x_min) & (self.x <= x_max) & ~np.isnan(self.y)
         xs, ys = self.x[mask], self.y[mask]
         if len(xs) > self.max_labels:
-            xs, ys = xs[:0], ys[:0]  # 多すぎると重なって読めないので点だけにする
+            xs, ys = xs[:0], ys[:0]  # 多すぎると描画が重くなるので点だけにする
         while len(self.items) < len(xs):
             item = pg.TextItem(color=self.color, anchor=(0.5, 1.3))
             self.plot.addItem(item, ignoreBounds=True)
@@ -80,16 +84,17 @@ class GraphWidget(pg.GraphicsLayoutWidget):
             self.curves[key] = plot.plot(pen=pg.mkPen(color, width=1.5), connect="finite")
         self._relayout()
 
-        # 心拍数は各点に丸印と数値を表示（1 秒ごとの値なので点が少ない）
-        self.enable_point_labels("bpm", fmt="{:.0f}", max_labels=40)
+        # 心拍数・SpO2 は 1 秒ごとの値なので、各点に黄色い丸印と数値（小数点以下 1 桁）を表示
+        self.enable_point_labels("bpm", fmt="{:.1f}", max_labels=MAX_POINT_LABELS)
+        self.enable_point_labels("spo2", fmt="{:.1f}", max_labels=MAX_POINT_LABELS)
 
     # --- 点と数値ラベル -------------------------------------------------------
     def enable_point_labels(self, key: str, fmt: str, max_labels: int) -> None:
         color = COLORS[key]
         curve = self.curves[key]
         curve.setSymbol("o")
-        curve.setSymbolSize(6)
-        curve.setSymbolBrush(color)
+        curve.setSymbolSize(7)
+        curve.setSymbolBrush(POINT_COLOR)
         curve.setSymbolPen(None)
         # 最上部の点の数値がはみ出さないよう、縦方向の余白を広めにとる
         self.plots[key].getViewBox().setDefaultPadding(0.3)

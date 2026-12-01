@@ -29,6 +29,8 @@ M5HeartRate/
     ├── requirements.txt / requirements-dev.txt
     ├── main.py          # 起動スクリプト（--simulate でシミュレーター起動）
     ├── M5HeartRate.spec / build.ps1  # PyInstaller で exe ビルド
+    ├── assets/          # icon.png / icon.ico（tools/make_icon.py で生成）
+    ├── tools/make_icon.py  # アイコン生成（offscreen では文字が□になるので通常環境で実行）
     ├── m5heartrate/
     │   ├── protocol.py  # JSON Lines のパース（Message）
     │   ├── sources.py   # 入力ソース: Serial / UDP / シミュレーター（別スレッド）

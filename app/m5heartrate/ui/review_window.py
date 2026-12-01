@@ -24,7 +24,7 @@ class ReviewWindow(QMainWindow):
     def __init__(self, csv_path: str | Path, parent=None) -> None:
         super().__init__(parent)
         self.csv_path = Path(csv_path)
-        self.setWindowTitle(f"記録の表示 - {self.csv_path.name}")
+        self.setWindowTitle(f"記録の表示 - {self.csv_path.name}")  # アイコンは QApplication から継承
         self.resize(1100, 750)
 
         self.graph = GraphWidget(live=False)

@@ -5,7 +5,7 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[("assets/icon.png", "assets")],  # ウィンドウ・タスクバー用アイコン
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],
@@ -25,4 +25,5 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon="assets/icon.ico",  # exe ファイル自体のアイコン（tools/make_icon.py で生成）
 )
