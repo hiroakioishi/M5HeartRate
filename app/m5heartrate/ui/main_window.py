@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QSplitter,
     QTableWidget,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..beeper import Beeper
 from ..buffer import TimeSeriesBuffer
 from ..osc_sender import DEFAULT_ADDRESSES, VALUE_KEYS, OscSender, OscTarget
 from ..protocol import Message
@@ -79,6 +81,7 @@ class MainWindow(QMainWindow):
         self.settings = AppSettings.load(settings_path)
         self.osc = OscSender()
         self.recorder = Recorder()
+        self.beeper = Beeper(self)
         self.source: Source | None = None
         self.bridge = SourceBridge()
         self.bridge.message.connect(self._on_message)
@@ -154,6 +157,19 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel("SpO2 %"), 1, 1)
         grid.addWidget(self.heart_label, 0, 2, alignment=Qt.AlignRight)
         grid.addWidget(self.finger_label, 1, 2, alignment=Qt.AlignRight)
+
+        # 拍動音（ピッ）
+        self.beep_check = QCheckBox("拍動音（ピッ）")
+        self.beep_check.toggled.connect(self._on_beep_toggled)
+        self.beep_volume_slider = QSlider(Qt.Horizontal)
+        self.beep_volume_slider.setRange(0, 100)
+        self.beep_volume_slider.setToolTip("拍動音の音量")
+        self.beep_volume_slider.valueChanged.connect(self._on_beep_volume_changed)
+        beep_row = QHBoxLayout()
+        beep_row.addWidget(self.beep_check)
+        beep_row.addWidget(QLabel("音量"))
+        beep_row.addWidget(self.beep_volume_slider, 1)
+        grid.addLayout(beep_row, 2, 0, 1, 3)
         return box
 
     def _build_connection_group(self) -> QGroupBox:
@@ -379,6 +395,11 @@ class MainWindow(QMainWindow):
         self.raw_hz_spin.setValue(s.osc_raw_max_hz)
         self.osc.raw_max_hz = s.osc_raw_max_hz
 
+        self.beep_check.setChecked(s.beep_enabled)
+        self._on_beep_toggled(s.beep_enabled)
+        self.beep_volume_slider.setValue(s.beep_volume)
+        self._on_beep_volume_changed(s.beep_volume)
+
         self.save_dir_edit.setText(s.save_dir)
         widx = self.window_combo.findData(s.graph_window)
         self.window_combo.setCurrentIndex(widx if widx >= 0 else 1)
@@ -509,6 +530,7 @@ class MainWindow(QMainWindow):
         elif msg.type == "beat":
             self.beat_count += 1
             self.value_labels["beat"].setText(str(self.beat_count))
+            self.beeper.play()
             self.heart_label.setStyleSheet(HEART_ON)
             QTimer.singleShot(150, lambda: self.heart_label.setStyleSheet(HEART_OFF))
         elif msg.type == "info":
@@ -528,6 +550,15 @@ class MainWindow(QMainWindow):
         self.value_labels["bpm"].setText("-" if math.isnan(bpm) else f"{bpm:.1f}")
         self.value_labels["spo2"].setText(spo2_text)
         self.value_labels["finger"].setText("1" if finger else "0")
+
+    def _on_beep_toggled(self, on: bool) -> None:
+        self.settings.beep_enabled = on
+        self.beeper.enabled = on
+        self.beep_volume_slider.setEnabled(on)
+
+    def _on_beep_volume_changed(self, value: int) -> None:
+        self.settings.beep_volume = value
+        self.beeper.set_volume(value / 100.0)
 
     # ======================================================================
     # グラフ

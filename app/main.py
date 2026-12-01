@@ -16,7 +16,10 @@ from PySide6.QtWidgets import QApplication
 
 from m5heartrate.ui.main_window import MainWindow
 
-DEFAULT_SETTINGS = Path(__file__).resolve().parent / "settings.json"
+FROZEN = getattr(sys, "frozen", False)  # PyInstaller でビルドした exe として実行中
+# exe の場合は exe と同じフォルダ、スクリプトの場合は app/ に設定・ログを置く
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+DEFAULT_SETTINGS = APP_DIR / "settings.json"
 
 
 def main() -> int:
@@ -26,10 +29,15 @@ def main() -> int:
     parser.add_argument("-v", "--verbose", action="store_true", help="デバッグログを表示")
     args = parser.parse_args()
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    log_kwargs: dict = {
+        "level": logging.DEBUG if args.verbose else logging.INFO,
+        "format": "%(asctime)s %(levelname)s %(name)s: %(message)s",
+    }
+    if sys.stderr is None:
+        # ウィンドウ版 exe にはコンソールが無いので、ログは exe の横のファイルへ
+        log_kwargs["filename"] = str(APP_DIR / "M5HeartRate.log")
+        log_kwargs["encoding"] = "utf-8"
+    logging.basicConfig(**log_kwargs)
     pg.setConfigOptions(antialias=False)
 
     app = QApplication(sys.argv)

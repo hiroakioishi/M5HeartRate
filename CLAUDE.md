@@ -28,6 +28,7 @@ M5HeartRate/
 └── app/                 # Python GUI アプリ
     ├── requirements.txt / requirements-dev.txt
     ├── main.py          # 起動スクリプト（--simulate でシミュレーター起動）
+    ├── M5HeartRate.spec / build.ps1  # PyInstaller で exe ビルド
     ├── m5heartrate/
     │   ├── protocol.py  # JSON Lines のパース（Message）
     │   ├── sources.py   # 入力ソース: Serial / UDP / シミュレーター（別スレッド）
@@ -35,6 +36,7 @@ M5HeartRate/
     │   ├── recorder.py  # 記録・CSV 保存/読込
     │   ├── settings.py  # settings.json の保存・読込
     │   ├── buffer.py    # グラフ用リングバッファ
+    │   ├── beeper.py    # 拍動音（ピッ）
     │   └── ui/          # main_window / graph_widget / review_window
     └── tests/           # pytest（GUI 以外）
 ```
@@ -66,7 +68,12 @@ cd app; .\.venv\Scripts\python main.py
 cd app; .\.venv\Scripts\python main.py --simulate
 # テスト
 cd app; .\.venv\Scripts\python -m pytest -q
+# exe ビルド（出力: app\dist\M5HeartRate.exe、1 ファイル・コンソールなし）
+cd app; .uild.ps1
 ```
+
+- `build.ps1` は ASCII のみで書く（Windows PowerShell 5.1 は BOM なしスクリプトを ANSI として読むため）。
+- exe 実行時は `settings.json` とログ `M5HeartRate.log` を exe と同じフォルダに置く（`main.py` の `APP_DIR`）。
 
 GUI の動作確認は、`QT_QPA_PLATFORM=offscreen` でシミュレーターを動かし `widget.grab().save()` でスクリーンショットを撮る方法が使える。
 

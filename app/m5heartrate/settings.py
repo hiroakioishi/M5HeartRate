@@ -36,6 +36,8 @@ class AppSettings:
     osc_raw_max_hz: float = 50.0
     save_dir: str = field(default_factory=lambda: str(Path.home() / "Documents" / "M5HeartRate"))
     graph_window: int = 30
+    beep_enabled: bool = True
+    beep_volume: int = 50  # 0〜100
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -57,9 +59,11 @@ class AppSettings:
         for key in ("serial_port", "save_dir"):
             if isinstance(data.get(key), str):
                 setattr(s, key, data[key])
-        for key in ("baudrate", "udp_port", "graph_window"):
-            if isinstance(data.get(key), int):
+        for key in ("baudrate", "udp_port", "graph_window", "beep_volume"):
+            if isinstance(data.get(key), int) and not isinstance(data.get(key), bool):
                 setattr(s, key, data[key])
+        if isinstance(data.get("beep_enabled"), bool):
+            s.beep_enabled = data["beep_enabled"]
         if isinstance(data.get("osc_raw_max_hz"), (int, float)):
             s.osc_raw_max_hz = float(data["osc_raw_max_hz"])
 

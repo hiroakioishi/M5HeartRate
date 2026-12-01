@@ -151,6 +151,30 @@ def test_osc_raw_rate_limit(osc_server):
     assert sum(1 for addr, _ in received if addr == "/heart/ir") == 1
 
 
+# --- beep ------------------------------------------------------------------
+def test_beep_wav():
+    import io
+    import wave
+
+    from m5heartrate.beeper import make_beep_wav
+
+    with wave.open(io.BytesIO(make_beep_wav(duration=0.05, rate=8000))) as w:
+        assert w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 8000
+        assert w.getnframes() == 400
+        frames = w.readframes(400)
+    # フェードにより先頭・末尾は無音
+    assert frames[:2] == b"\x00\x00" and frames[-2:] == b"\x00\x00"
+
+
+def test_settings_beep_roundtrip(tmp_path):
+    s = AppSettings()
+    s.beep_enabled = False
+    s.beep_volume = 80
+    s.save(tmp_path / "s.json")
+    loaded = AppSettings.load(tmp_path / "s.json")
+    assert loaded.beep_enabled is False and loaded.beep_volume == 80
+
+
 # --- simulator -------------------------------------------------------------
 def test_simulator_produces_all_types():
     messages: list[Message] = []
