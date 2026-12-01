@@ -3,3 +3,4 @@ pyqtgraph>=0.13.7
 numpy>=1.26
 pyserial>=3.5
 python-osc>=1.8
+sounddevice>=0.4.6

@@ -49,13 +49,14 @@ from .review_window import ReviewWindow
 log = logging.getLogger(__name__)
 
 VALUE_LABELS = {
-    "bpm": "心拍数 (BPM)",
-    "spo2": "SpO2 (%)",
-    "ir": "IR 生データ",
-    "red": "Red 生データ",
-    "beat": "拍動イベント",
-    "finger": "指検出",
+    "bpm": "心拍数 [BPM]",
+    "spo2": "SpO2 [%]",
+    "ir": "IR [counts]",
+    "red": "Red [counts]",
+    "beat": "拍動 [回]",
+    "finger": "指検出 [0/1]",
 }
+RAW_UNIT_TIP = "MAX30100 の AD 変換値（16bit カウント値）。物理単位はありません。"
 SOURCE_ITEMS = (("USB Serial", "serial"), ("Wi-Fi UDP", "udp"), ("シミュレーター", "simulator"))
 GRAPH_WINDOWS = (10, 30, 60, 300)
 BAUDRATES = ("115200", "230400", "460800", "921600")
@@ -81,7 +82,7 @@ class MainWindow(QMainWindow):
         self.settings = AppSettings.load(settings_path)
         self.osc = OscSender()
         self.recorder = Recorder()
-        self.beeper = Beeper(self)
+        self.beeper = Beeper()
         self.source: Source | None = None
         self.bridge = SourceBridge()
         self.bridge.message.connect(self._on_message)
@@ -229,7 +230,10 @@ class MainWindow(QMainWindow):
         self.osc_checks: dict[str, QCheckBox] = {}
         self.address_edits: dict[str, QLineEdit] = {}
         for row, key in enumerate(VALUE_KEYS, start=1):
-            grid.addWidget(QLabel(VALUE_LABELS[key]), row, 0)
+            name_label = QLabel(VALUE_LABELS[key])
+            if key in ("ir", "red"):
+                name_label.setToolTip(RAW_UNIT_TIP)
+            grid.addWidget(name_label, row, 0)
             value_label = QLabel("-")
             value_label.setMinimumWidth(60)
             self.value_labels[key] = value_label
@@ -403,6 +407,9 @@ class MainWindow(QMainWindow):
         self._on_beep_toggled(s.beep_enabled)
         self.beep_volume_slider.setValue(s.beep_volume)
         self._on_beep_volume_changed(s.beep_volume)
+        if not self.beeper.available:
+            self.beep_check.setEnabled(False)
+            self.beep_check.setToolTip("音声出力デバイスを開けなかったため使用できません")
 
         self.save_dir_edit.setText(s.save_dir)
         widx = self.window_combo.findData(s.graph_window)
@@ -770,6 +777,7 @@ class MainWindow(QMainWindow):
         if self.source is not None:
             self._stop_source()
         self._save_settings()
+        self.beeper.close()
         for w in self._review_windows:
             w.close()
         super().closeEvent(event)

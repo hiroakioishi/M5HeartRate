@@ -156,14 +156,19 @@ def test_beep_wav():
     import io
     import wave
 
-    from m5heartrate.beeper import make_beep_wav
+    from m5heartrate.beeper import BEEP_DURATION_S, make_beep_samples, make_beep_wav
 
-    with wave.open(io.BytesIO(make_beep_wav(duration=0.05, rate=8000))) as w:
+    n = int(8000 * BEEP_DURATION_S)
+    with wave.open(io.BytesIO(make_beep_wav(rate=8000))) as w:
         assert w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 8000
-        assert w.getnframes() == 400
-        frames = w.readframes(400)
-    # フェードにより先頭・末尾は無音
-    assert frames[:2] == b"\x00\x00" and frames[-2:] == b"\x00\x00"
+        assert w.getnframes() == n
+
+    s = make_beep_samples(48000)
+    # フェードにより先頭は無音、末尾もほぼ無音（プツッというノイズを出さない）
+    assert s[0] == 0 and abs(s[-1]) < 0.01
+    assert 0.9 < abs(s).max() <= 1.0
+    # フェード部分で急な段差がない
+    assert abs(float(s[1]) - float(s[0])) < 0.01
 
 
 def test_settings_beep_roundtrip(tmp_path):

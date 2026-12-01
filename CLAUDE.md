@@ -52,6 +52,7 @@ M5HeartRate/
 - Python 3.11+
 - GUI: PySide6、グラフ: pyqtgraph
 - 通信: pyserial（USB Serial）、socket（UDP）、python-osc（OSC 送信）
+- 音: sounddevice（拍動音。出力ストリームを常時開いてノイズを防ぐ）
 
 ## コマンド
 
