@@ -13,7 +13,7 @@ M5Stack Core2 と MAX30100（心拍・SpO2 センサー）で心拍データを�
 - 詳細仕様: [notes/仕様.md](notes/仕様.md)
 - 進捗・TODO: [notes/進捗.md](notes/進捗.md)
 
-## ディレクトリ構成（予定）
+## ディレクトリ構成
 
 ```
 M5HeartRate/
@@ -23,17 +23,20 @@ M5HeartRate/
 │   └── 進捗.md          # 進捗・TODO・決定事項ログ
 ├── firmware/            # M5Stack Core2 ファームウェア（PlatformIO / Arduino）
 │   ├── platformio.ini
+│   ├── include/secrets.example.h  # Wi-Fi 設定の雛形（secrets.h にコピー、Git 管理外）
 │   └── src/main.cpp
 └── app/                 # Python GUI アプリ
-    ├── pyproject.toml / requirements.txt
-    ├── main.py
-    └── m5heartrate/
-        ├── receiver/    # Serial / UDP 受信
-        ├── protocol.py  # 受信データのパース
-        ├── osc_sender.py
-        ├── recorder.py  # 記録・CSV保存
-        ├── settings.py  # 設定の保存・読込
-        └── ui/          # GUI（ウィンドウ・グラフ）
+    ├── requirements.txt / requirements-dev.txt
+    ├── main.py          # 起動スクリプト（--simulate でシミュレーター起動）
+    ├── m5heartrate/
+    │   ├── protocol.py  # JSON Lines のパース（Message）
+    │   ├── sources.py   # 入力ソース: Serial / UDP / シミュレーター（別スレッド）
+    │   ├── osc_sender.py
+    │   ├── recorder.py  # 記録・CSV 保存/読込
+    │   ├── settings.py  # settings.json の保存・読込
+    │   ├── buffer.py    # グラフ用リングバッファ
+    │   └── ui/          # main_window / graph_widget / review_window
+    └── tests/           # pytest（GUI 以外）
 ```
 
 ## 技術スタック
@@ -56,12 +59,16 @@ cd firmware; pio run -t upload
 # シリアルモニタ
 cd firmware; pio device monitor -b 115200
 
-# Python アプリ セットアップ & 起動
-cd app; python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt
-cd app; python main.py
+# Python アプリ セットアップ（初回のみ）
+cd app; python -m venv .venv; .\.venv\Scripts\python -m pip install -r requirements-dev.txt
+# 起動（--simulate: ハードウェアなしでダミーデータを受信）
+cd app; .\.venv\Scripts\python main.py
+cd app; .\.venv\Scripts\python main.py --simulate
+# テスト
+cd app; .\.venv\Scripts\python -m pytest -q
 ```
 
-（実装後、実際のコマンドに合わせて更新すること）
+GUI の動作確認は、`QT_QPA_PLATFORM=offscreen` でシミュレーターを動かし `widget.grab().save()` でスクリーンショットを撮る方法が使える。
 
 ## 開発ルール
 
