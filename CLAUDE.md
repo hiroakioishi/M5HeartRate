@@ -69,7 +69,7 @@ cd app; .\.venv\Scripts\python main.py --simulate
 # テスト
 cd app; .\.venv\Scripts\python -m pytest -q
 # exe ビルド（出力: app\dist\M5HeartRate.exe、1 ファイル・コンソールなし）
-cd app; .uild.ps1
+cd app; .\build.ps1
 ```
 
 - `build.ps1` は ASCII のみで書く（Windows PowerShell 5.1 は BOM なしスクリプトを ANSI として読むため）。
