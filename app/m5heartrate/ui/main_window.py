@@ -169,6 +169,10 @@ class MainWindow(QMainWindow):
         beep_row.addWidget(self.beep_check)
         beep_row.addWidget(QLabel("音量"))
         beep_row.addWidget(self.beep_volume_slider, 1)
+        beep_test_btn = QPushButton("試聴")
+        beep_test_btn.setToolTip("ビープを 1 回だけ鳴らします")
+        beep_test_btn.clicked.connect(lambda: self.beeper.play(force=True))
+        beep_row.addWidget(beep_test_btn)
         grid.addLayout(beep_row, 2, 0, 1, 3)
         return box
 
