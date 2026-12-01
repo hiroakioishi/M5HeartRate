@@ -234,3 +234,10 @@ cd app
 ## 注意
 
 このプロジェクトは趣味・制作用です。医療機器ではないため、計測値を診断や健康管理の判断に使わないでください。
+
+## ライセンス
+
+[MIT License](LICENSE)
+
+使用しているライブラリ（M5Unified、MAX30100lib、PySide6、pyqtgraph、python-osc、pyserial、sounddevice など）は、それぞれのライセンスに従います。
+exe には PySide6（Qt、LGPL v3）が含まれるため、exe を配布する場合は Qt / PySide6 のライセンス条件も確認してください。
