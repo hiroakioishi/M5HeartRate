@@ -10,12 +10,11 @@ import pyqtgraph as pg
 PLOT_DEFS = (
     ("ir", "IR [counts]", "#4fc3f7"),
     ("red", "Red [counts]", "#ef5350"),
-    ("bpm", "心拍数 [BPM]", "#f5f5f5"),
-    ("spo2", "SpO2 [%]", "#26c6da"),
+    ("bpm", "心拍数 [BPM]", "#ffd600"),  # 黄色
+    ("spo2", "SpO2 [%]", "#26c6da"),  # シアン
 )
 GRAPH_KEYS = tuple(k for k, _, _ in PLOT_DEFS)
-COLORS = {k: c for k, _, c in PLOT_DEFS}
-POINT_COLOR = "#ffd600"  # 点（頂点）の色: 黄色
+COLORS = {k: c for k, _, c in PLOT_DEFS}  # 線・点（頂点）・数値ラベルはすべてこの色で揃える
 # 数値ラベルは常に表示するが、記録全体を表示した時など点が極端に多い場合は
 # 描画が重くなるため省略する（ライブ表示 5 分 = 300 点までは必ず表示される）
 MAX_POINT_LABELS = 300
@@ -84,7 +83,7 @@ class GraphWidget(pg.GraphicsLayoutWidget):
             self.curves[key] = plot.plot(pen=pg.mkPen(color, width=1.5), connect="finite")
         self._relayout()
 
-        # 心拍数・SpO2 は 1 秒ごとの値なので、各点に黄色い丸印と数値（小数点以下 1 桁）を表示
+        # 心拍数・SpO2 は 1 秒ごとの値なので、各点に丸印と数値（小数点以下 1 桁）を表示
         self.enable_point_labels("bpm", fmt="{:.1f}", max_labels=MAX_POINT_LABELS)
         self.enable_point_labels("spo2", fmt="{:.1f}", max_labels=MAX_POINT_LABELS)
 
@@ -94,7 +93,7 @@ class GraphWidget(pg.GraphicsLayoutWidget):
         curve = self.curves[key]
         curve.setSymbol("o")
         curve.setSymbolSize(7)
-        curve.setSymbolBrush(POINT_COLOR)
+        curve.setSymbolBrush(color)
         curve.setSymbolPen(None)
         # 最上部の点の数値がはみ出さないよう、縦方向の余白を広めにとる
         self.plots[key].getViewBox().setDefaultPadding(0.3)
