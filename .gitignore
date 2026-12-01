@@ -1,0 +1,14 @@
+# PlatformIO
+firmware/.pio/
+firmware/.vscode/
+firmware/include/secrets.h
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+app/settings.json
+
+# 記録データ
+recordings/
+*.csv
