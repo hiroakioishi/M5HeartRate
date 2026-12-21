@@ -7,9 +7,12 @@
 // PulseOximeter と同等の処理を行い、生データも取得できるようにしている。
 
 #include <M5Unified.h>
+#include <Preferences.h>
 #include <Wire.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+
+#include "history.h"
 
 #include <MAX30100.h>
 #include <MAX30100_BeatDetector.h>
@@ -50,7 +53,14 @@ static constexpr uint32_t INFO_REDRAW_MS = 200;
 static constexpr uint32_t WAVE_REDRAW_MS = 40;
 static constexpr uint32_t SENSOR_RETRY_MS = 1000;
 
-// BtnC で切り替える IR LED 電流（感度）
+static constexpr uint32_t SAMPLE_PERIOD_MS = 10;  // MAX30100 のサンプリング 100Hz
+static constexpr uint32_t IBI_MIN_MS = 300;       // 拍動間隔として受け付ける範囲（200〜30 BPM）
+static constexpr uint32_t IBI_MAX_MS = 2000;
+static constexpr int RMSSD_WINDOW = 30;           // RMSSD に使う直近の IBI 数
+static constexpr int RMSSD_MIN_PAIRS = 9;         // これ未満の組数では RMSSD を出さない（計測中）
+static constexpr uint32_t BTN_C_HOLD_MS = 1000;   // BtnC 長押し（LED 電流切替）の判定時間
+
+// BtnC 長押しで切り替える IR LED 電流（感度）
 static const LEDCurrent IR_CURRENTS[] = {
     MAX30100_LED_CURR_7_6MA,  MAX30100_LED_CURR_11MA,   MAX30100_LED_CURR_14_2MA,
     MAX30100_LED_CURR_17_4MA, MAX30100_LED_CURR_20_8MA, MAX30100_LED_CURR_27_1MA,
@@ -69,6 +79,7 @@ static MAX30100 sensor;
 static DCRemover irDC(DC_REMOVER_ALPHA);
 static DCRemover redDC(DC_REMOVER_ALPHA);
 static FilterBuLp1 pulseLpf;
+static FilterBuLp1 redPulseLpf;  // Red の脈波（表示用）
 static BeatDetector beatDetector;
 static SpO2Calculator spo2Calc;
 
@@ -80,6 +91,7 @@ static bool txEnabled = true;
 static size_t irCurrentIndex = IR_CURRENT_COUNT - 1;  // 既定 50mA（PulseOximeter の既定と同じ）
 
 static float irAvg = 0.0f;
+static float redAvg = 0.0f;
 static bool fingerOn = false;
 static float bpm = 0.0f;
 static uint8_t spo2 = 0;
@@ -88,12 +100,54 @@ static uint8_t rawCounter = 0;
 static uint32_t lastVitalSent = 0;
 static uint32_t lastBeatAt = 0;
 
-static WiFiUDP udp;
+static uint32_t sampleCount = 0;      // 100Hz のサンプル数（IBI を描画の遅れに左右されず測るため）
+static uint32_t lastBeatSample = 0;
+static bool hasLastBeat = false;
+static bool pendingBeatMark = false;  // 間引きで捨てるサンプルで拍動を検出した場合、次の表示サンプルに印を付ける
+static float currentRmssd = 0.0f;
+static int rmssdPairs = 0;
 
-// 波形バッファ（フィルタ後の脈波、50Hz）。画面幅（最大 320px）ぶんの最新値を描く
-static constexpr int WAVE_BUF_LEN = 320;
-static float waveBuf[WAVE_BUF_LEN];
-static int waveHead = 0;
+static WiFiUDP udp;
+static Preferences prefs;
+
+// 表示用の履歴（50Hz の波形は画面幅の最大 320px ぶん）
+static constexpr int WAVE_LEN = 320;
+static RingBuffer<float, WAVE_LEN> pulseIrHist;     // IR の脈波（フィルタ後）
+static RingBuffer<float, WAVE_LEN> pulseRedHist;    // Red の脈波（フィルタ後）
+static RingBuffer<uint16_t, WAVE_LEN> rawIrHist;    // IR 生データ
+static RingBuffer<uint16_t, WAVE_LEN> rawRedHist;   // Red 生データ
+static RingBuffer<uint8_t, WAVE_LEN> beatMarkHist;  // 拍動を検出したサンプルに 1
+static RingBuffer<float, 320> bpmHist;              // 1 秒ごとの BPM（0 = 指なし）
+static RingBuffer<uint8_t, 320> spo2Hist;           // 1 秒ごとの SpO2（0 = 指なし）
+static RingBuffer<uint16_t, 160> ibiHist;           // 拍動間隔 [ms]（0 = 途切れ）
+static RingBuffer<float, 160> rmssdHist;            // 拍動ごとの RMSSD [ms]
+
+// グラフの表示（BtnC 短押しで切替）
+enum View : uint8_t {
+    VIEW_PULSE,
+    VIEW_IR_RED,
+    VIEW_RAW,
+    VIEW_HR_TREND,
+    VIEW_SPO2_TREND,
+    VIEW_IBI,
+    VIEW_HRV,
+    VIEW_POINCARE,
+    VIEW_SIGNAL,
+    VIEW_COUNT,
+};
+static const char* const VIEW_NAMES[VIEW_COUNT] = {
+    "Pulse", "IR + Red", "Raw IR / Red", "HR trend", "SpO2 trend",
+    "IBI", "HRV (RMSSD)", "Poincare", "Signal",
+};
+static uint8_t currentView = VIEW_PULSE;
+
+// 色（PC アプリのグラフと揃える）
+static constexpr uint16_t COL_IR = 0x4E1E;      // #4fc3f7
+static constexpr uint16_t COL_RED = 0xEA8A;     // #ef5350
+static constexpr uint16_t COL_BPM = 0xFEA0;     // #ffd600（黄色）
+static constexpr uint16_t COL_SPO2 = 0x263B;    // #26c6da（シアン）
+static constexpr uint16_t COL_GRID = 0x2104;
+static constexpr uint16_t COL_DIM = 0x7BEF;     // 灰色の文字
 
 // 画面レイアウト（DISPLAY_ROTATION から setup() で計算）
 enum class Edge { Bottom, Right, Top, Left };
@@ -179,16 +233,41 @@ static bool initSensor() {
     return true;
 }
 
+// 拍動ごとに拍動間隔（IBI）と RMSSD を更新する
+static void recordBeatInterval() {
+    if (hasLastBeat) {
+        const uint32_t ibi = (sampleCount - lastBeatSample) * SAMPLE_PERIOD_MS;
+        if (ibi >= IBI_MIN_MS && ibi <= IBI_MAX_MS) {
+            ibiHist.push((uint16_t)ibi);
+            currentRmssd = computeRmssd(ibiHist, RMSSD_WINDOW, &rmssdPairs);
+            if (rmssdPairs >= RMSSD_MIN_PAIRS) rmssdHist.push(currentRmssd);
+        } else if (ibiHist.size() == 0 || ibiHist.last() != 0) {
+            ibiHist.push(0);  // 範囲外の間隔は途切れとして扱う
+        }
+    }
+    hasLastBeat = true;
+    lastBeatSample = sampleCount;
+}
+
 // 1 サンプル（100Hz）ごとの処理。PulseOximeter::checkSample() と同等。
 static void processSample(uint16_t ir, uint16_t red) {
     const uint32_t now = millis();
+    ++sampleCount;
 
     irAvg = irAvg * 0.98f + ir * 0.02f;
+    redAvg = redAvg * 0.98f + red * 0.02f;
+    const bool wasFingerOn = fingerOn;
     fingerOn = irAvg > FINGER_IR_THRESHOLD;
+    if (wasFingerOn && !fingerOn && hasLastBeat) {
+        // 指を離したら IBI の連続性を切る
+        hasLastBeat = false;
+        if (ibiHist.size() > 0 && ibiHist.last() != 0) ibiHist.push(0);
+    }
 
     const float irAC = irDC.step(ir);
     const float redAC = redDC.step(red);
     const float pulse = pulseLpf.step(-irAC);
+    const float redPulse = redPulseLpf.step(-redAC);
     const bool beat = beatDetector.addSample(pulse);
 
     if (beatDetector.getRate() > 0) {
@@ -201,16 +280,22 @@ static void processSample(uint16_t ir, uint16_t red) {
     bpm = beatDetector.getRate();
     spo2 = spo2Calc.getSpO2();
 
+    if (beat && fingerOn) {
+        lastBeatAt = now;
+        pendingBeatMark = true;
+        recordBeatInterval();
+        emitBeat(now);
+    }
+
     if (++rawCounter >= RAW_DECIMATION) {
         rawCounter = 0;
         emitRaw(now, ir, red);
-        waveBuf[waveHead] = fingerOn ? pulse : 0.0f;
-        waveHead = (waveHead + 1) % WAVE_BUF_LEN;
-    }
-
-    if (beat && fingerOn) {
-        lastBeatAt = now;
-        emitBeat(now);
+        pulseIrHist.push(fingerOn ? pulse : 0.0f);
+        pulseRedHist.push(fingerOn ? redPulse : 0.0f);
+        rawIrHist.push(ir);
+        rawRedHist.push(red);
+        beatMarkHist.push(pendingBeatMark ? 1 : 0);
+        pendingBeatMark = false;
     }
 }
 
@@ -233,6 +318,8 @@ static void updateSensor() {
     if (now - lastVitalSent >= VITAL_INTERVAL_MS) {
         lastVitalSent = now;
         emitVital(now);
+        bpmHist.push(fingerOn ? bpm : 0.0f);
+        spo2Hist.push(fingerOn ? spo2 : 0);
     }
 }
 
@@ -389,30 +476,361 @@ static void drawInfo() {
     c.pushSprite(layout.cx, layout.cy);
 }
 
-static void drawWave() {
+// ---- グラフ描画の共通部品 -------------------------------------------------
+struct Rect {
+    int x, y, w, h;
+};
+
+// get(i) で得られる n 個の値（NaN は無視）の最小・最大。有効な値が無ければ false
+template <typename F>
+static bool rangeOf(int n, F get, float& lo, float& hi) {
+    lo = 1e9f;
+    hi = -1e9f;
+    for (int i = 0; i < n; ++i) {
+        const float v = get(i);
+        if (isnan(v)) continue;
+        lo = min(lo, v);
+        hi = max(hi, v);
+    }
+    return lo <= hi;
+}
+
+// 範囲が minSpan より狭ければ中心を保って広げ、上下に余白を付ける
+static void padRange(float& lo, float& hi, float minSpan, float padRatio = 0.1f) {
+    if (hi - lo < minSpan) {
+        const float mid = (lo + hi) / 2;
+        lo = mid - minSpan / 2;
+        hi = mid + minSpan / 2;
+    }
+    const float pad = (hi - lo) * padRatio;
+    lo -= pad;
+    hi += pad;
+}
+
+static int valueToY(const Rect& r, float v, float lo, float hi) {
+    const float t = (v - lo) / (hi - lo);
+    return r.y + r.h - 1 - (int)(t * (r.h - 1));
+}
+
+// 最新の n 点を右寄せで折れ線にする（点の間隔 step px）。NaN の所で線を切る
+template <typename F>
+static void plotLine(M5Canvas& c, const Rect& r, int n, F get, float lo, float hi, uint16_t color, int step = 1) {
+    int prevX = -1, prevY = -1;
+    for (int i = 0; i < n; ++i) {
+        const float v = get(i);
+        const int x = r.x + r.w - 1 - (n - 1 - i) * step;
+        if (isnan(v) || x < r.x) {
+            prevX = -1;
+            continue;
+        }
+        const int y = valueToY(r, v, lo, hi);
+        if (prevX >= 0) c.drawLine(prevX, prevY, x, y, color);
+        else c.drawPixel(x, y, color);
+        prevX = x;
+        prevY = y;
+    }
+}
+
+// 目盛り線と値ラベル（左端）
+static void drawGridLine(M5Canvas& c, const Rect& r, float v, float lo, float hi, const char* fmt) {
+    const int y = valueToY(r, v, lo, hi);
+    c.drawFastHLine(r.x, y, r.w, COL_GRID);
+    char buf[16];
+    snprintf(buf, sizeof(buf), fmt, v);
+    c.setFont(&fonts::Font0);
+    c.setTextColor(COL_DIM);
+    c.setTextDatum(bottom_left);
+    c.drawString(buf, r.x + 2, y - 1);
+    c.setTextDatum(top_left);
+}
+
+// 右上に現在値などを表示
+static void drawValueRight(M5Canvas& c, int y, const char* text, uint16_t color) {
+    c.setFont(&fonts::Font2);
+    c.setTextColor(color);
+    c.setTextDatum(top_right);
+    c.drawString(text, c.width() - 4, y);
+    c.setTextDatum(top_left);
+}
+
+static void drawCentered(M5Canvas& c, const Rect& r, const char* text, uint16_t color) {
+    c.setFont(&fonts::Font2);
+    c.setTextColor(color);
+    c.setTextDatum(middle_center);
+    c.drawString(text, r.x + r.w / 2, r.y + r.h / 2);
+    c.setTextDatum(top_left);
+}
+
+// ---- 各表示 ---------------------------------------------------------------
+// 1. 脈波（IR）＋拍動マーカー
+static void drawViewPulse(M5Canvas& c, const Rect& r) {
+    const int n = min(pulseIrHist.size(), r.w);
+    const int base = pulseIrHist.size() - n;
+    for (int i = 0; i < n; ++i) {
+        if (beatMarkHist.at(beatMarkHist.size() - n + i)) {
+            c.drawFastVLine(r.x + r.w - n + i, r.y, r.h, 0x6000);  // 暗い赤の縦線
+        }
+    }
+    auto get = [&](int i) { return pulseIrHist.at(base + i); };
+    float lo, hi;
+    if (!rangeOf(n, get, lo, hi)) return;
+    padRange(lo, hi, 1.0f, 0.05f);
+    plotLine(c, r, n, get, lo, hi, TFT_GREEN);
+}
+
+// 2. IR と Red の脈波（それぞれ自動スケール）
+static void drawViewIrRed(M5Canvas& c, const Rect& r) {
+    const int n = min(pulseIrHist.size(), r.w);
+    const int base = pulseIrHist.size() - n;
+    auto getIr = [&](int i) { return pulseIrHist.at(base + i); };
+    auto getRed = [&](int i) { return pulseRedHist.at(base + i); };
+    float lo, hi;
+    if (rangeOf(n, getRed, lo, hi)) {
+        padRange(lo, hi, 1.0f, 0.05f);
+        plotLine(c, r, n, getRed, lo, hi, COL_RED);
+    }
+    if (rangeOf(n, getIr, lo, hi)) {
+        padRange(lo, hi, 1.0f, 0.05f);
+        plotLine(c, r, n, getIr, lo, hi, COL_IR);
+    }
+    drawValueRight(c, 0, "IR", COL_IR);
+    c.setTextColor(COL_RED);
+    c.setTextDatum(top_right);
+    c.drawString("Red", c.width() - 28, 0);
+    c.setTextDatum(top_left);
+}
+
+// 3. IR / Red 生データ（上下 2 段）
+static void drawViewRaw(M5Canvas& c, const Rect& r) {
+    const int n = min(rawIrHist.size(), r.w);
+    const int base = rawIrHist.size() - n;
+    const Rect top = {r.x, r.y, r.w, r.h / 2 - 2};
+    const Rect bottom = {r.x, r.y + r.h / 2 + 2, r.w, r.h / 2 - 2};
+    auto getIr = [&](int i) { return (float)rawIrHist.at(base + i); };
+    auto getRed = [&](int i) { return (float)rawRedHist.at(base + i); };
+    float lo, hi;
+    char buf[24];
+    if (rangeOf(n, getIr, lo, hi)) {
+        padRange(lo, hi, 20.0f, 0.05f);
+        plotLine(c, top, n, getIr, lo, hi, COL_IR);
+        snprintf(buf, sizeof(buf), "IR %u", rawIrHist.last());
+        drawValueRight(c, top.y, buf, COL_IR);
+    }
+    c.drawFastHLine(r.x, r.y + r.h / 2, r.w, COL_GRID);
+    if (rangeOf(n, getRed, lo, hi)) {
+        padRange(lo, hi, 20.0f, 0.05f);
+        plotLine(c, bottom, n, getRed, lo, hi, COL_RED);
+        snprintf(buf, sizeof(buf), "Red %u", rawRedHist.last());
+        drawValueRight(c, bottom.y, buf, COL_RED);
+    }
+}
+
+// 4 / 5. 1 秒ごとのトレンド（0 は指なしとして線を切る）
+template <typename H>
+static void drawTrend(M5Canvas& c, const Rect& r, const H& hist, uint16_t color, float minSpan, const char* unit,
+                      const char* gridFmt) {
+    const int n = min(hist.size(), r.w);
+    const int base = hist.size() - n;
+    auto get = [&](int i) {
+        const float v = (float)hist.at(base + i);
+        return v > 0 ? v : NAN;
+    };
+    float lo, hi;
+    if (!rangeOf(n, get, lo, hi)) {
+        drawCentered(c, r, "No data yet", COL_DIM);
+        return;
+    }
+    padRange(lo, hi, minSpan);
+    drawGridLine(c, r, ceilf(lo), lo, hi, gridFmt);
+    drawGridLine(c, r, floorf(hi), lo, hi, gridFmt);
+    plotLine(c, r, n, get, lo, hi, color);
+    const float latest = get(n - 1);
+    char buf[24];
+    if (isnan(latest)) snprintf(buf, sizeof(buf), "-- %s", unit);
+    else snprintf(buf, sizeof(buf), "%.1f %s", latest, unit);
+    drawValueRight(c, 0, buf, color);
+    snprintf(buf, sizeof(buf), "%ds", n);
+    c.setFont(&fonts::Font0);
+    c.setTextColor(COL_DIM);
+    c.setTextDatum(bottom_right);
+    c.drawString(buf, r.x + r.w - 2, r.y + r.h - 1);
+    c.setTextDatum(top_left);
+}
+
+// 6. 拍動間隔（タコグラム）。1 拍 = 1 本の棒
+static void drawViewIbi(M5Canvas& c, const Rect& r) {
+    constexpr int BAR = 4;  // 棒 3px + 隙間 1px
+    const int n = min(ibiHist.size(), r.w / BAR);
+    const int base = ibiHist.size() - n;
+    auto get = [&](int i) {
+        const uint16_t v = ibiHist.at(base + i);
+        return v ? (float)v : NAN;
+    };
+    float lo, hi;
+    if (!rangeOf(n, get, lo, hi)) {
+        drawCentered(c, r, "Waiting for beats", COL_DIM);
+        return;
+    }
+    padRange(lo, hi, 200.0f);
+    drawGridLine(c, r, lo + (hi - lo) * 0.1f, lo, hi, "%.0f");
+    drawGridLine(c, r, hi - (hi - lo) * 0.1f, lo, hi, "%.0f");
+    for (int i = 0; i < n; ++i) {
+        const float v = get(i);
+        if (isnan(v)) continue;
+        const int x = r.x + r.w - (n - i) * BAR;
+        const int y = valueToY(r, v, lo, hi);
+        c.fillRect(x, y, BAR - 1, r.y + r.h - y, i == n - 1 ? TFT_WHITE : TFT_ORANGE);
+    }
+    char buf[24];
+    const uint16_t latest = ibiHist.last();
+    if (latest) snprintf(buf, sizeof(buf), "%u ms", latest);
+    else snprintf(buf, sizeof(buf), "-- ms");
+    drawValueRight(c, 0, buf, TFT_ORANGE);
+}
+
+// 7. 心拍変動（RMSSD）の推移と現在値
+static void drawViewHrv(M5Canvas& c, const Rect& r) {
+    char buf[32];
+    if (rmssdPairs < RMSSD_MIN_PAIRS || rmssdHist.size() == 0) {
+        snprintf(buf, sizeof(buf), "Collecting %d/%d", rmssdPairs, RMSSD_MIN_PAIRS);
+        drawCentered(c, r, buf, COL_DIM);
+        return;
+    }
+    constexpr int STEP = 3;
+    const int n = min(rmssdHist.size(), r.w / STEP);
+    const int base = rmssdHist.size() - n;
+    auto get = [&](int i) { return rmssdHist.at(base + i); };
+    float lo, hi;
+    rangeOf(n, get, lo, hi);
+    padRange(lo, hi, 20.0f);
+    if (lo < 0) lo = 0;
+    drawGridLine(c, r, ceilf(lo), lo, hi, "%.0f");
+    drawGridLine(c, r, floorf(hi), lo, hi, "%.0f");
+    plotLine(c, r, n, get, lo, hi, TFT_MAGENTA, STEP);
+    snprintf(buf, sizeof(buf), "%.0f ms", currentRmssd);
+    drawValueRight(c, 0, buf, TFT_MAGENTA);
+}
+
+// 8. ポアンカレプロット（横: 1 つ前の IBI、縦: 今の IBI）
+static void drawViewPoincare(M5Canvas& c, const Rect& r) {
+    constexpr int MAX_POINTS = 100;
+    const int n = min(ibiHist.size(), MAX_POINTS + 1);
+    const int base = ibiHist.size() - n;
+    float lo = 1e9f, hi = -1e9f;
+    int pairs = 0;
+    for (int i = 1; i < n; ++i) {
+        const uint16_t a = ibiHist.at(base + i - 1), b = ibiHist.at(base + i);
+        if (!a || !b) continue;
+        lo = min(lo, (float)min(a, b));
+        hi = max(hi, (float)max(a, b));
+        ++pairs;
+    }
+    if (pairs == 0) {
+        drawCentered(c, r, "Waiting for beats", COL_DIM);
+        return;
+    }
+    padRange(lo, hi, 300.0f);
+    const int side = min(r.w, r.h) - 2;
+    const Rect sq = {r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side, side};
+    c.drawRect(sq.x, sq.y, sq.w, sq.h, COL_GRID);
+    c.drawLine(sq.x, sq.y + sq.h - 1, sq.x + sq.w - 1, sq.y, COL_GRID);  // 対角線（前後の IBI が等しい）
+    auto toX = [&](float v) { return sq.x + (int)((v - lo) / (hi - lo) * (sq.w - 1)); };
+    auto toY = [&](float v) { return sq.y + sq.h - 1 - (int)((v - lo) / (hi - lo) * (sq.h - 1)); };
+    int idx = 0;
+    for (int i = 1; i < n; ++i) {
+        const uint16_t a = ibiHist.at(base + i - 1), b = ibiHist.at(base + i);
+        if (!a || !b) continue;
+        ++idx;
+        const bool latest = (idx == pairs);
+        // 古い点ほど暗く
+        const uint8_t level = 80 + (uint8_t)(175 * idx / pairs);
+        const uint16_t color = latest ? TFT_WHITE : c.color565(level, level / 2, 0);
+        c.fillCircle(toX(a), toY(b), latest ? 3 : 1, color);
+    }
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%.0f-%.0f", lo, hi);
+    c.setFont(&fonts::Font0);
+    c.setTextColor(COL_DIM);
+    c.setTextDatum(bottom_right);
+    c.drawString(buf, sq.x + sq.w - 2, sq.y + sq.h - 2);
+    c.setTextDatum(top_left);
+}
+
+// 9. 信号の質: IR / Red の明るさ（指の接触）と灌流指標（脈の振れ幅 ÷ 平均値）
+static void drawMeter(M5Canvas& c, int x, int y, int w, const char* label, float ratio, uint16_t color,
+                      const char* valueText, float markRatio = -1) {
+    c.setFont(&fonts::Font0);
+    c.setTextColor(TFT_LIGHTGREY);
+    c.drawString(label, x, y);
+    c.setTextDatum(top_right);
+    c.drawString(valueText, x + w, y);
+    c.setTextDatum(top_left);
+    const int by = y + 10;
+    c.drawRect(x, by, w, 10, COL_GRID);
+    ratio = constrain(ratio, 0.0f, 1.0f);
+    c.fillRect(x + 1, by + 1, (int)((w - 2) * ratio), 8, color);
+    if (markRatio >= 0) {
+        const int mx = x + (int)((w - 1) * constrain(markRatio, 0.0f, 1.0f));
+        c.drawFastVLine(mx, by - 2, 14, TFT_WHITE);  // 指検出のしきい値
+    }
+}
+
+static void drawViewSignal(M5Canvas& c, const Rect& r) {
+    // 灌流指標（PI）: 直近 2 秒（100 サンプル）の脈波の振れ幅 ÷ IR の平均
+    const int n = min(pulseIrHist.size(), 100);
+    float lo, hi;
+    float pi = 0;
+    if (fingerOn && rangeOf(n, [&](int i) { return pulseIrHist.at(pulseIrHist.size() - n + i); }, lo, hi) &&
+        irAvg > 0) {
+        pi = (hi - lo) / irAvg * 100.0f;
+    }
+    const int x = r.x + 4, w = r.w - 8;
+    const int rowH = max(26, r.h / 4);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%.0f", irAvg);
+    drawMeter(c, x, r.y + 2, w, "IR level", irAvg / 65535.0f, fingerOn ? TFT_GREEN : COL_DIM, buf,
+              FINGER_IR_THRESHOLD / 65535.0f);
+    snprintf(buf, sizeof(buf), "%.0f", redAvg);
+    drawMeter(c, x, r.y + 2 + rowH, w, "Red level", redAvg / 65535.0f, COL_RED, buf);
+    snprintf(buf, sizeof(buf), "%.2f %%", pi);
+    const uint16_t piColor = pi < 0.3f ? TFT_RED : (pi < 1.0f ? TFT_YELLOW : TFT_GREEN);
+    drawMeter(c, x, r.y + 2 + rowH * 2, w, "Perfusion (PI)", pi / 5.0f, piColor, buf);
+    c.setFont(&fonts::Font0);
+    c.setTextColor(TFT_LIGHTGREY);
+    snprintf(buf, sizeof(buf), "Finger: %s  LED %smA", fingerOn ? "yes" : "no", IR_CURRENT_LABELS[irCurrentIndex]);
+    c.drawString(buf, x, r.y + 2 + rowH * 3);
+}
+
+static void drawGraph() {
     auto& c = waveCanvas;
     const int w = c.width();
     const int h = c.height();
     c.fillScreen(TFT_BLACK);
-    c.drawFastHLine(0, 0, w, 0x2104);
+    c.drawFastHLine(0, 0, w, COL_GRID);
 
-    // 最新の w サンプルを左から右へ描く
-    const int start = (waveHead - w + WAVE_BUF_LEN) % WAVE_BUF_LEN;
-    float vmin = 1e9f, vmax = -1e9f;
-    for (int x = 0; x < w; ++x) {
-        const float v = waveBuf[(start + x) % WAVE_BUF_LEN];
-        vmin = min(vmin, v);
-        vmax = max(vmax, v);
-    }
-    float range = vmax - vmin;
-    if (range < 1.0f) range = 1.0f;
+    // 左上に表示名（番号/総数）
+    char title[32];
+    snprintf(title, sizeof(title), "%d/%d %s", currentView + 1, VIEW_COUNT, VIEW_NAMES[currentView]);
+    c.setFont(&fonts::Font2);
+    c.setTextColor(COL_DIM);
+    c.drawString(title, 4, 2);
 
-    int prevY = -1;
-    for (int x = 0; x < w; ++x) {
-        const float v = waveBuf[(start + x) % WAVE_BUF_LEN];
-        const int y = (h - 6) - (int)((v - vmin) / range * (h - 12));
-        if (prevY >= 0) c.drawLine(x - 1, prevY, x, y, TFT_GREEN);
-        prevY = y;
+    const Rect r = {0, 20, w, h - 22};
+    if (!sensorReady) {
+        drawCentered(c, r, "No sensor", COL_DIM);
+    } else {
+        switch (currentView) {
+            case VIEW_PULSE: drawViewPulse(c, r); break;
+            case VIEW_IR_RED: drawViewIrRed(c, r); break;
+            case VIEW_RAW: drawViewRaw(c, r); break;
+            case VIEW_HR_TREND: drawTrend(c, r, bpmHist, COL_BPM, 10.0f, "bpm", "%.0f"); break;
+            case VIEW_SPO2_TREND: drawTrend(c, r, spo2Hist, COL_SPO2, 4.0f, "%", "%.0f"); break;
+            case VIEW_IBI: drawViewIbi(c, r); break;
+            case VIEW_HRV: drawViewHrv(c, r); break;
+            case VIEW_POINCARE: drawViewPoincare(c, r); break;
+            case VIEW_SIGNAL: drawViewSignal(c, r); break;
+            default: break;
+        }
     }
     c.pushSprite(layout.cx, layout.cy + layout.infoH);
 }
@@ -422,7 +840,7 @@ static void drawButtonLabels() {
     const int w = M5.Display.width();
     const int h = M5.Display.height();
     const bool vertical = (layout.buttonEdge == Edge::Left || layout.buttonEdge == Edge::Right);
-    const char* const labels[3] = {"MODE", vertical ? "TX" : "TX ON/OFF", "LED"};
+    const char* const labels[3] = {"MODE", vertical ? "TX" : "TX ON/OFF", vertical ? "VIEW" : "VIEW/LED"};
 
     M5.Display.setFont(&fonts::Font2);
     M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
@@ -461,12 +879,17 @@ static void handleButtons() {
         showToast(txEnabled ? "TX: ON" : "TX: OFF");
         if (txEnabled) emitInfo();
     }
-    if (M5.BtnC.wasPressed()) {
+    // BtnC: 長押しで IR LED 電流、短押し（離したとき）でグラフの表示を切替
+    if (M5.BtnC.wasHold()) {
         irCurrentIndex = (irCurrentIndex + 1) % IR_CURRENT_COUNT;
         if (sensorReady) sensor.setLedsCurrent(IR_CURRENTS[irCurrentIndex], RED_CURRENT);
         char buf[32];
         snprintf(buf, sizeof(buf), "IR LED: %s mA", IR_CURRENT_LABELS[irCurrentIndex]);
         showToast(buf);
+    } else if (M5.BtnC.wasClicked()) {
+        currentView = (currentView + 1) % VIEW_COUNT;
+        prefs.putUChar("view", currentView);  // 電源を切っても最後の表示を覚えておく
+        lastWaveDraw = 0;                     // すぐに描き直す
     }
 }
 
@@ -481,6 +904,11 @@ void setup() {
     // Port A を Arduino Wire で使う（M5Unified 側の外部 I2C は解放しておく）
     M5.Ex_I2C.release();
     Wire.begin(PORT_A_SDA, PORT_A_SCL, 400000);
+
+    M5.BtnC.setHoldThresh(BTN_C_HOLD_MS);
+    prefs.begin("m5hr", false);
+    currentView = prefs.getUChar("view", VIEW_PULSE);
+    if (currentView >= VIEW_COUNT) currentView = VIEW_PULSE;
 
     M5.Display.setRotation(DISPLAY_ROTATION);
     M5.Display.fillScreen(TFT_BLACK);
@@ -510,7 +938,7 @@ void loop() {
     const uint32_t now = millis();
     if (now - lastWaveDraw >= WAVE_REDRAW_MS) {
         lastWaveDraw = now;
-        drawWave();
+        drawGraph();
         updateSensor();  // 描画で時間を使った分、FIFO が溢れないよう読み出す
     }
     if (now - lastInfoDraw >= INFO_REDRAW_MS) {
