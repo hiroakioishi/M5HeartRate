@@ -40,8 +40,8 @@ static constexpr float DC_REMOVER_ALPHA = 0.95f;       // PulseOximeter と同�
 
 // 画面の向き（M5GFX の setRotation 値）。
 //   1 = 横向き（タッチボタン A/B/C が画面の下）← 以前の既定
-//   2 = 1 から +90° 回転した縦向き（タッチボタンが画面の右側）← 現在の既定
-//   3 = 横向き上下反転（ボタンが上）、0 = 縦向き（ボタンが左）
+//   2 = 1 から +90° 回転した縦向き（タッチボタンが画面の左側）← 現在の既定
+//   3 = 横向き上下反転（ボタンが上）、0 = 縦向き（ボタンが右）
 // 画面レイアウトとボタン名の表示位置は、この値に合わせて自動で切り替わる。
 static constexpr uint8_t DISPLAY_ROTATION = 2;
 
@@ -239,12 +239,12 @@ static void updateSensor() {
 // 画面
 // ---------------------------------------------------------------------------
 // 回転値ごとに、本体のタッチボタン（A/B/C）が画面のどの辺に来るか。
-// setRotation は 1 増えるごとに表示が 90° 回るので、ボタンの辺も 1 つずつ回る（実機で要確認）。
+// 実機確認: 回転 2 ではボタンが画面の左側に来る（当初 右側と想定していたのは誤り）。
 static Edge buttonEdgeFor(uint8_t rotation) {
     switch (rotation & 3) {
-        case 0: return Edge::Left;
+        case 0: return Edge::Right;
         case 1: return Edge::Bottom;
-        case 2: return Edge::Right;
+        case 2: return Edge::Left;
         default: return Edge::Top;
     }
 }
