@@ -433,8 +433,9 @@ static void drawButtonLabels() {
         switch (layout.buttonEdge) {
             case Edge::Bottom: x = w * slot / 6; y = h - LABEL_STRIP_H / 2; break;          // A が左
             case Edge::Top: x = w * (6 - slot) / 6; y = LABEL_STRIP_H / 2; break;           // A が右
-            case Edge::Right: x = w - LABEL_STRIP_W / 2; y = h * (6 - slot) / 6; break;     // A が下
-            case Edge::Left: x = LABEL_STRIP_W / 2; y = h * slot / 6; break;                // A が上
+            // 左右の辺の並び順は実機で確認済み（回転 2 = 左辺で A が下）
+            case Edge::Right: x = w - LABEL_STRIP_W / 2; y = h * slot / 6; break;           // A が上
+            case Edge::Left: x = LABEL_STRIP_W / 2; y = h * (6 - slot) / 6; break;          // A が下
         }
         M5.Display.drawString(labels[i], x, y);
     }
