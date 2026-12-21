@@ -38,6 +38,13 @@ static constexpr uint32_t VITAL_INTERVAL_MS = 1000;    // vital 送信間隔
 static constexpr float FINGER_IR_THRESHOLD = 20000.0f; // IR 平均がこれ以上なら指あり（要キャリブレーション）
 static constexpr float DC_REMOVER_ALPHA = 0.95f;       // PulseOximeter と同じ値
 
+// 画面の向き（M5GFX の setRotation 値）。
+//   1 = 横向き（タッチボタン A/B/C が画面の下）← 以前の既定
+//   2 = 1 から +90° 回転した縦向き（タッチボタンが画面の右側）← 現在の既定
+//   3 = 横向き上下反転（ボタンが上）、0 = 縦向き（ボタンが左）
+// 画面レイアウトとボタン名の表示位置は、この値に合わせて自動で切り替わる。
+static constexpr uint8_t DISPLAY_ROTATION = 2;
+
 static constexpr uint32_t INFO_REDRAW_MS = 200;
 static constexpr uint32_t WAVE_REDRAW_MS = 40;
 static constexpr uint32_t SENSOR_RETRY_MS = 1000;
@@ -82,11 +89,23 @@ static uint32_t lastBeatAt = 0;
 
 static WiFiUDP udp;
 
-// 波形バッファ（フィルタ後の脈波、50Hz）
-static constexpr int WAVE_W = 320;
-static constexpr int WAVE_H = 112;
-static float waveBuf[WAVE_W];
+// 波形バッファ（フィルタ後の脈波、50Hz）。画面幅（最大 320px）ぶんの最新値を描く
+static constexpr int WAVE_BUF_LEN = 320;
+static float waveBuf[WAVE_BUF_LEN];
 static int waveHead = 0;
+
+// 画面レイアウト（DISPLAY_ROTATION から setup() で計算）
+enum class Edge { Bottom, Right, Top, Left };
+struct Layout {
+    Edge buttonEdge;  // 本体のタッチボタンがある辺
+    int cx, cy;       // ボタン名の帯を除いた表示領域
+    int cw, ch;
+    int infoH;        // 上段（数値表示）の高さ。残りが脈波
+    bool wide;        // 横向きレイアウトか
+};
+static Layout layout;
+static constexpr int LABEL_STRIP_H = 24;  // ボタンが上下の辺にあるときの帯の高さ
+static constexpr int LABEL_STRIP_W = 40;  // ボタンが左右の辺にあるときの帯の幅
 
 static M5Canvas infoCanvas(&M5.Display);
 static M5Canvas waveCanvas(&M5.Display);
@@ -185,7 +204,7 @@ static void processSample(uint16_t ir, uint16_t red) {
         rawCounter = 0;
         emitRaw(now, ir, red);
         waveBuf[waveHead] = fingerOn ? pulse : 0.0f;
-        waveHead = (waveHead + 1) % WAVE_W;
+        waveHead = (waveHead + 1) % WAVE_BUF_LEN;
     }
 
     if (beat && fingerOn) {
@@ -219,23 +238,63 @@ static void updateSensor() {
 // ---------------------------------------------------------------------------
 // 画面
 // ---------------------------------------------------------------------------
-static void drawInfo() {
-    const uint32_t now = millis();
-    auto& c = infoCanvas;
-    c.fillScreen(TFT_BLACK);
+// 回転値ごとに、本体のタッチボタン（A/B/C）が画面のどの辺に来るか。
+// setRotation は 1 増えるごとに表示が 90° 回るので、ボタンの辺も 1 つずつ回る（実機で要確認）。
+static Edge buttonEdgeFor(uint8_t rotation) {
+    switch (rotation & 3) {
+        case 0: return Edge::Left;
+        case 1: return Edge::Bottom;
+        case 2: return Edge::Right;
+        default: return Edge::Top;
+    }
+}
 
-    // ステータス行
+static void computeLayout() {
+    const int w = M5.Display.width();
+    const int h = M5.Display.height();
+    layout.buttonEdge = buttonEdgeFor(DISPLAY_ROTATION);
+    layout.cx = 0;
+    layout.cy = 0;
+    layout.cw = w;
+    layout.ch = h;
+    switch (layout.buttonEdge) {
+        case Edge::Bottom: layout.ch -= LABEL_STRIP_H; break;
+        case Edge::Top: layout.cy = LABEL_STRIP_H; layout.ch -= LABEL_STRIP_H; break;
+        case Edge::Right: layout.cw -= LABEL_STRIP_W; break;
+        case Edge::Left: layout.cx = LABEL_STRIP_W; layout.cw -= LABEL_STRIP_W; break;
+    }
+    layout.wide = layout.cw >= 300;
+    layout.infoH = layout.wide ? 100 : 150;
+}
+
+static void drawStatusLine(M5Canvas& c, int x, int y) {
     c.setFont(&fonts::Font2);
     c.setTextColor(TFT_LIGHTGREY);
-    c.setCursor(4, 4);
-    c.printf("%s  TX:%s", txMode == TxMode::Serial ? "SERIAL" : "UDP", txEnabled ? "ON" : "OFF");
+    c.setCursor(x, y);
+    c.printf("%s TX:%s", txMode == TxMode::Serial ? "SERIAL" : "UDP", txEnabled ? "ON" : "OFF");
     if (txMode == TxMode::Udp) {
         c.setTextColor(WiFi.status() == WL_CONNECTED ? TFT_GREEN : TFT_ORANGE);
-        c.print(WiFi.status() == WL_CONNECTED ? "  WiFi OK" : "  WiFi ...");
+        c.print(WiFi.status() == WL_CONNECTED ? " WiFi OK" : " WiFi ...");
     }
+}
+
+static void formatBpm(char* buf, size_t n) {
+    if (bpm > 0) snprintf(buf, n, "%3d", (int)(bpm + 0.5f));
+    else snprintf(buf, n, "---");
+}
+
+static void formatSpo2(char* buf, size_t n) {
+    if (spo2 > 0) snprintf(buf, n, "%u%%", spo2);
+    else snprintf(buf, n, "--%%");
+}
+
+// 横向き（幅 320）の上段
+static void drawInfoWide(M5Canvas& c, bool beatFlash) {
+    const int w = layout.cw;
+    drawStatusLine(c, 4, 4);
     c.setTextColor(TFT_LIGHTGREY);
     c.setTextDatum(top_right);
-    c.drawString(String("LED ") + IR_CURRENT_LABELS[irCurrentIndex] + "mA", 316, 4);
+    c.drawString(String("LED ") + IR_CURRENT_LABELS[irCurrentIndex] + "mA", w - 4, 4);
     c.setTextDatum(top_left);
 
     if (!sensorReady) {
@@ -250,73 +309,135 @@ static void drawInfo() {
         c.setTextColor(TFT_DARKGREY);
         c.drawString("Place your finger", 10, 40);
     } else {
-        // BPM
+        char buf[16];
         c.setFont(&fonts::Font7);
         c.setTextColor(TFT_WHITE);
-        char buf[16];
-        if (bpm > 0) snprintf(buf, sizeof(buf), "%3d", (int)(bpm + 0.5f));
-        else snprintf(buf, sizeof(buf), "---");
+        formatBpm(buf, sizeof(buf));
         c.drawString(buf, 10, 26);
         c.setFont(&fonts::Font2);
         c.setTextColor(TFT_LIGHTGREY);
         c.drawString("BPM", 112, 70);
 
-        // SpO2
         c.setFont(&fonts::Font4);
         c.setTextColor(TFT_CYAN);
-        if (spo2 > 0) snprintf(buf, sizeof(buf), "%u%%", spo2);
-        else snprintf(buf, sizeof(buf), "--%%");
+        formatSpo2(buf, sizeof(buf));
         c.drawString(buf, 170, 40);
         c.setFont(&fonts::Font2);
         c.setTextColor(TFT_LIGHTGREY);
         c.drawString("SpO2", 170, 70);
     }
+    c.fillCircle(w - 30, 56, 14, beatFlash ? TFT_RED : 0x3000);
+}
 
-    // 拍動インジケーター
+// 縦向き（幅 200 前後）の上段
+static void drawInfoNarrow(M5Canvas& c, bool beatFlash) {
+    const int w = layout.cw;
+    drawStatusLine(c, 4, 4);
+    c.setFont(&fonts::Font2);
+    c.setTextColor(TFT_LIGHTGREY);
+    c.drawString(String("LED ") + IR_CURRENT_LABELS[irCurrentIndex] + "mA", 4, 22);
+
+    if (!sensorReady) {
+        c.setFont(&fonts::Font2);
+        c.setTextColor(TFT_RED);
+        c.drawString("MAX30100", 6, 52);
+        c.drawString("not found", 6, 70);
+        c.setTextColor(TFT_LIGHTGREY);
+        c.drawString("Check Port A", 6, 94);
+        c.drawString("SDA=32 SCL=33", 6, 112);
+    } else if (!fingerOn) {
+        c.setFont(&fonts::Font4);
+        c.setTextColor(TFT_DARKGREY);
+        c.drawString("Place your", 6, 56);
+        c.drawString("finger", 6, 84);
+    } else {
+        char buf[16];
+        c.setFont(&fonts::Font7);
+        c.setTextColor(TFT_WHITE);
+        formatBpm(buf, sizeof(buf));
+        c.drawString(buf, 6, 44);
+        c.setFont(&fonts::Font2);
+        c.setTextColor(TFT_LIGHTGREY);
+        c.drawString("BPM", 6, 94);
+
+        c.setFont(&fonts::Font4);
+        c.setTextColor(TFT_CYAN);
+        formatSpo2(buf, sizeof(buf));
+        c.drawString(buf, 70, 98);
+        c.setFont(&fonts::Font2);
+        c.setTextColor(TFT_LIGHTGREY);
+        c.drawString("SpO2", 140, 104);
+    }
+    c.fillCircle(w - 18, 62, 12, beatFlash ? TFT_RED : 0x3000);
+}
+
+static void drawInfo() {
+    const uint32_t now = millis();
+    auto& c = infoCanvas;
+    c.fillScreen(TFT_BLACK);
     const bool beatFlash = fingerOn && (now - lastBeatAt < 250);
-    c.fillCircle(290, 56, 14, beatFlash ? TFT_RED : 0x3000);
+    if (layout.wide) drawInfoWide(c, beatFlash);
+    else drawInfoNarrow(c, beatFlash);
 
-    // トースト
+    // トースト（上段の一番下）
     if (now < toastUntil) {
         c.setFont(&fonts::Font2);
         c.setTextColor(TFT_YELLOW, TFT_BLACK);
-        c.drawString(toastText, 4, 80);
+        c.drawString(toastText, 4, layout.infoH - 20);
     }
-
-    c.pushSprite(0, 0);
+    c.pushSprite(layout.cx, layout.cy);
 }
 
 static void drawWave() {
     auto& c = waveCanvas;
+    const int w = c.width();
+    const int h = c.height();
     c.fillScreen(TFT_BLACK);
-    c.drawFastHLine(0, 0, WAVE_W, 0x2104);
+    c.drawFastHLine(0, 0, w, 0x2104);
 
+    // 最新の w サンプルを左から右へ描く
+    const int start = (waveHead - w + WAVE_BUF_LEN) % WAVE_BUF_LEN;
     float vmin = 1e9f, vmax = -1e9f;
-    for (int i = 0; i < WAVE_W; ++i) {
-        vmin = min(vmin, waveBuf[i]);
-        vmax = max(vmax, waveBuf[i]);
+    for (int x = 0; x < w; ++x) {
+        const float v = waveBuf[(start + x) % WAVE_BUF_LEN];
+        vmin = min(vmin, v);
+        vmax = max(vmax, v);
     }
     float range = vmax - vmin;
     if (range < 1.0f) range = 1.0f;
 
     int prevY = -1;
-    for (int x = 0; x < WAVE_W; ++x) {
-        const float v = waveBuf[(waveHead + x) % WAVE_W];
-        const int y = (WAVE_H - 6) - (int)((v - vmin) / range * (WAVE_H - 12));
+    for (int x = 0; x < w; ++x) {
+        const float v = waveBuf[(start + x) % WAVE_BUF_LEN];
+        const int y = (h - 6) - (int)((v - vmin) / range * (h - 12));
         if (prevY >= 0) c.drawLine(x - 1, prevY, x, y, TFT_GREEN);
         prevY = y;
     }
-    c.pushSprite(0, 104);
+    c.pushSprite(layout.cx, layout.cy + layout.infoH);
 }
 
+// 本体のタッチボタンに近い辺に、ボタンの役割を表示する
 static void drawButtonLabels() {
-    M5.Display.fillRect(0, 216, 320, 24, TFT_BLACK);
+    const int w = M5.Display.width();
+    const int h = M5.Display.height();
+    const bool vertical = (layout.buttonEdge == Edge::Left || layout.buttonEdge == Edge::Right);
+    const char* const labels[3] = {"MODE", vertical ? "TX" : "TX ON/OFF", "LED"};
+
     M5.Display.setFont(&fonts::Font2);
-    M5.Display.setTextColor(TFT_WHITE);
+    M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
     M5.Display.setTextDatum(middle_center);
-    M5.Display.drawString("MODE", 53, 228);
-    M5.Display.drawString("TX ON/OFF", 160, 228);
-    M5.Display.drawString("LED", 267, 228);
+    for (int i = 0; i < 3; ++i) {
+        // A/B/C の中心は、ボタンが並ぶ辺の 1/6, 3/6, 5/6 の位置
+        const int slot = 2 * i + 1;
+        int x = 0, y = 0;
+        switch (layout.buttonEdge) {
+            case Edge::Bottom: x = w * slot / 6; y = h - LABEL_STRIP_H / 2; break;          // A が左
+            case Edge::Top: x = w * (6 - slot) / 6; y = LABEL_STRIP_H / 2; break;           // A が右
+            case Edge::Right: x = w - LABEL_STRIP_W / 2; y = h * (6 - slot) / 6; break;     // A が下
+            case Edge::Left: x = LABEL_STRIP_W / 2; y = h * slot / 6; break;                // A が上
+        }
+        M5.Display.drawString(labels[i], x, y);
+    }
     M5.Display.setTextDatum(top_left);
 }
 
@@ -359,12 +480,13 @@ void setup() {
     M5.Ex_I2C.release();
     Wire.begin(PORT_A_SDA, PORT_A_SCL, 400000);
 
-    M5.Display.setRotation(1);
+    M5.Display.setRotation(DISPLAY_ROTATION);
     M5.Display.fillScreen(TFT_BLACK);
+    computeLayout();
     infoCanvas.setColorDepth(16);
-    infoCanvas.createSprite(320, 100);
+    infoCanvas.createSprite(layout.cw, layout.infoH);
     waveCanvas.setColorDepth(16);
-    waveCanvas.createSprite(WAVE_W, WAVE_H);
+    waveCanvas.createSprite(layout.cw, layout.ch - layout.infoH);
     drawButtonLabels();
 
 #if HAS_WIFI_CONFIG
