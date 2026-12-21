@@ -39,11 +39,12 @@ static constexpr float FINGER_IR_THRESHOLD = 20000.0f; // IR 平均がこれ以�
 static constexpr float DC_REMOVER_ALPHA = 0.95f;       // PulseOximeter と同じ値
 
 // 画面の向き（M5GFX の setRotation 値）。
-//   1 = 横向き（タッチボタン A/B/C が画面の下）← 以前の既定
-//   2 = 1 から +90° 回転した縦向き（タッチボタンが画面の左側）← 現在の既定
-//   3 = 横向き上下反転（ボタンが上）、0 = 縦向き（ボタンが右）
+//   0 = 縦向き（タッチボタン A/B/C が画面の右側、上から A/B/C）← 現在の既定（2 から 180° 回転）
+//   1 = 横向き（ボタンが画面の下）← 初期の既定
+//   2 = 縦向き（ボタンが画面の左側、下から A/B/C）
+//   3 = 横向き上下反転（ボタンが上）
 // 画面レイアウトとボタン名の表示位置は、この値に合わせて自動で切り替わる。
-static constexpr uint8_t DISPLAY_ROTATION = 2;
+static constexpr uint8_t DISPLAY_ROTATION = 0;
 
 static constexpr uint32_t INFO_REDRAW_MS = 200;
 static constexpr uint32_t WAVE_REDRAW_MS = 40;
